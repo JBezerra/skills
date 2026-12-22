@@ -1,29 +1,31 @@
 ---
 name: full-review
 description: >
-  Run three independent reviews of one pull request in parallel — Anthropic's /code-review at
-  high effort, the personal /pr-review TL review, and browser-driven /uat-pr — and merge them
+  Run four independent reviews of one pull request in parallel — Anthropic's /code-review at
+  high effort, open-code-review (`ocr`) at high effort, the personal /pr-review TL review, and
+  browser-driven /uat-pr — and merge them
   into one digest that ranks every finding by what it costs to ship, written in ASD-STE100
   Simplified Technical English and delivered as a self-contained HTML docket under
   ~/source/@specs/. Checks out the PR branch, pulls the latest, and preflights the API
   (:1337) and web app (:3000) first. Use whenever the user asks for a full review, a complete
   review, "review this PR every way", "run all the reviews", "code review + UAT", or says
-  "/full-review". Not for a single review pass — use /pr-review, /uat-pr, or /code-review
-  directly for those.
+  "/full-review". Not for a single review pass — use /pr-review, /uat-pr, /code-review, or
+  /open-code-review directly for those.
 ---
 
 # full-review
 
-One PR, three reviewers, one digest. You are the orchestrator: you resolve the target, prepare the
-environment, fan out to three subagents, and merge what comes back. You do **not** review the code
+One PR, four reviewers, one digest. You are the orchestrator: you resolve the target, prepare the
+environment, fan out to four subagents, and merge what comes back. You do **not** review the code
 yourself, you do **not** fix anything, and you do **not** post anything to GitHub.
 
-The three reviewers are deliberately independent — they must not see each other's output. Their
+The four reviewers are deliberately independent — they must not see each other's output. Their
 disagreement is signal.
 
 | Subagent | Skill it invokes | Looks at |
 | --- | --- | --- |
 | `code-review` | `code-review` (built-in, Anthropic) at `high` | The diff: correctness bugs, reuse, simplification, efficiency |
+| `ocr-review` | `open-code-review` (alibaba `ocr` CLI) at `--effort high` | The diff, file by file: bugs, security, performance, maintainability |
 | `tl-review` | `personal-skills:pr-review` | The diff against the Jira AC, in José's TL voice |
 | `uat` | `personal-skills:uat-pr` | The running app in a browser, plus MongoDB |
 
@@ -35,8 +37,8 @@ Argument is a PR URL, a bare PR number, or nothing. With nothing, infer from the
 gh pr view --json number,title,url,headRefName,baseRefName,headRefOid,body
 ```
 
-No PR found → say so and stop. `/pr-review` and `/uat-pr` both need a PR; only `/code-review` works
-on a bare branch. Offer to run that one alone rather than guessing.
+No PR found → say so and stop. `/pr-review` and `/uat-pr` both need a PR; only `/code-review` and
+`ocr` work on a bare branch. Offer to run those alone rather than guessing.
 
 ## Phase 1 — check out the branch and sync
 
@@ -71,10 +73,10 @@ next check; the branch was just checked out, so the API is probably still restar
 before the UAT agent needs it.
 
 **Web on :3000 down** → tell the user plainly that they have to spin it up (`yarn start` in `web/`,
-or their usual command), then **run the two static reviews without UAT**. Do not wait, do not start
+or their usual command), then **run the three static reviews without UAT**. Do not wait, do not start
 services yourself. The digest carries a `not run` UAT section stating exactly why.
 
-**API down but web up** → same handling: run the two static reviews, skip UAT, say the API was not
+**API down but web up** → same handling: run the three static reviews, skip UAT, say the API was not
 listening on :1337 after the 40-second wait.
 
 ## Phase 3 — fan out
@@ -94,6 +96,27 @@ complete findings, not a pointer to them or a summary of them.
 > finding in your final message as a list: severity/category, `file:line`, the one-sentence defect,
 > and the concrete failure scenario. Preserve exact symbol names, paths, and line numbers. If it
 > finds nothing, say "no findings" and give the effort level it ran at.
+
+**`ocr-review` agent**
+
+> Invoke the Skill tool with `skill: "open-code-review"` and follow it, with these overrides. Run from
+> the repo root, in range mode against the PR base, at high effort, with JSON written to a file:
+>
+> ```
+> ocr review --audience agent --effort high --from origin/<base> --to HEAD \
+>   -b "<PR title, ticket key, one-line summary of the PR body>" \
+>   --format json --output "$TMPDIR/ocr-pr<N>.json"
+> ```
+>
+> High effort runs up to 45 minutes per group: use a Bash `timeout` of 600000 and `run_in_background`
+> when it needs longer. `ocr` calls an LLM over the network, so if it fails with a sandbox network
+> denial, rerun it with `dangerouslyDisableSandbox: true`. Read the output file in full; never pipe it
+> through `head` or `tail`. Do not apply any fix and do not edit any file. If `ocr` is missing, has no
+> LLM configured, or exits non-zero, do not install, configure, or retry blindly: report the exact
+> error as your final message. Otherwise repeat **every** comment, `low` included (the orchestrator
+> triages, not you): severity, category, `path:start_line-end_line` (flag `0-0` as mispositioned), and
+> the comment text. Preserve exact symbol names, paths, and line numbers. Include the files-reviewed
+> count and any `failed(...)` files from stderr. If it finds nothing, say "no findings".
 
 **`tl-review` agent**
 
